@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Creator_Kristina.ai — Mini App</title>
+  <link rel="stylesheet" href="/webapp/style.css" />
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Creator_Kristina.ai</h1>
+      <div class="sub">ChatGPT • Фото • Видео (ApiFree)</div>
+    </header>
+
+    <section class="card" id="meCard">
+      <div class="row">
+        <div>
+          <div class="label">TG ID</div>
+          <div id="tgId" class="mono">—</div>
+        </div>
+        <div>
+          <div class="label">Баланс</div>
+          <div id="balance" class="mono">—</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="tabs">
+        <button class="tab active" data-tab="chat">💬 Chat</button>
+        <button class="tab" data-tab="image">🖼 Фото</button>
+        <button class="tab" data-tab="video">🎬 Видео</button>
+      </div>
+
+      <!-- CHAT -->
+      <div class="panel" id="panel-chat">
+        <label class="label">Текст</label>
+        <textarea id="chatText" placeholder="Спроси что угодно..."></textarea>
+        <button id="btnChat" class="btn">Отправить</button>
+      </div>
+
+      <!-- IMAGE -->
+      <div class="panel hidden" id="panel-image">
+        <label class="label">Промпт</label>
+        <textarea id="imgPrompt" placeholder="Например: Photorealistic cinematic portrait..."></textarea>
+
+        <div class="row2">
+          <div>
+            <label class="label">Aspect ratio</label>
+            <select id="imgAspect">
+              <option value="9:16">9:16</option>
+              <option value="1:1">1:1</option>
+              <option value="16:9">16:9</option>
+              <option value="4:5">4:5</option>
+            </select>
+          </div>
+          <div>
+            <label class="label">Resolution</label>
+            <select id="imgRes">
+              <option value="1K">1K</option>
+              <option value="2K">2K</option>
+              <option value="4K">4K</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="label">Фото (необязательно) — для img2img</label>
+        <input id="imgFile" type="file" accept="image/*" />
+        <div class="hint">Если загрузишь фото, оно уйдёт как <span class="mono">data:image/...;base64</span> в поле <span class="mono">image</span>.</div>
+
+        <button id="btnImg" class="btn">Сгенерировать фото</button>
+      </div>
+
+      <!-- VIDEO -->
+      <div class="panel hidden" id="panel-video">
+        <label class="label">Промпт</label>
+        <textarea id="vidPrompt" placeholder="Например: 5s cinematic orbit shot..."></textarea>
+
+        <div class="row2">
+          <div>
+            <label class="label">Duration (sec)</label>
+            <input id="vidDur" type="number" min="2" max="15" value="5" />
+          </div>
+          <div>
+            <label class="label">FPS</label>
+            <input id="vidFps" type="number" min="12" max="60" value="24" />
+          </div>
+        </div>
+
+        <label class="label">Кадр/референс (необязательно)</label>
+        <input id="vidFile" type="file" accept="image/*" />
+        <div class="hint">Если загрузишь кадр, он уйдёт в поле <span class="mono">image</span>.</div>
+
+        <button id="btnVid" class="btn">Сгенерировать видео</button>
+      </div>
+
+      <div class="divider"></div>
+
+      <div id="out" class="out"></div>
+    </section>
+
+    <footer class="foot">
+      <div class="muted">Если видишь ошибку <span class="mono">provider_error</span> — проверь переменные окружения Render (APIFREE_BASE_URL должен начинаться с https://).</div>
+    </footer>
+  </div>
+
+<script>
+  const tg = window.Telegram?.WebApp;
+  if (tg) { tg.expand(); }
+
+  const qs = (s) => document.querySelector(s);
+  const out = qs('#out');
+  const tgIdEl = qs('#tgId');
+  const balanceEl = qs('#balance');
+
+  function setOut(html) { out.innerHTML = html; }
+  function esc(s){ return (s||'').replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+  // Tabs
+  document.querySelectorAll('.tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const tab = btn.dataset.tab;
+      ['chat','image','video'].forEach(t => qs('#panel-'+t).classList.toggle('hidden', t !== tab));
+      setOut('');
+    });
+  });
+
+  // tg_id
+  const tg_id = tg?.initDataUnsafe?.user?.id;
+  if (tg_id) tgIdEl.textContent = tg_id;
+
+  async function api(path, body){
+    const r = await fetch(path, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    return await r.json();
+  }
+
+  async function apiGet(path){
+    const r = await fetch(path);
+    return await r.json();
+  }
+
+  async function refreshMe(){
+    if (!tg_id) return;
+    const me = await apiGet(`/api/me?tg_id=${tg_id}`);
+    if (me?.tg_id) {
+      balanceEl.textContent = `Free: ${me.credits_free} • PRO: ${me.credits_pro}`;
+    }
+  }
+
+  function pickRequestId(res){
+    return res?.request_id || res?.apifree?.request_id || res?.apifree?.id || res?.apifree?.task_id || res?.apifree?.result?.id;
+  }
+
+  async function fileToDataUrl(file){
+    if (!file) return null;
+    return await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // CHAT
+  qs('#btnChat').addEventListener('click', async () => {
+    if (!tg_id) return setOut('Открой Mini App из Telegram, чтобы получить tg_id.');
+    const text = qs('#chatText').value.trim();
+    if (!text) return;
+    setOut('⌛ Думаю...');
+    const res = await api('/api/chat', {tg_id, text});
+    if (!res.ok) {
+      setOut(`❌ ${esc(res.error)}<br><pre>${esc(res.detail||'')}</pre>`);
+    } else {
+      setOut(`<div class="bubble">${esc(res.answer)}</div>`);
+    }
+    await refreshMe();
+  });
+
+  // IMAGE
+  qs('#btnImg').addEventListener('click', async () => {
+    if (!tg_id) return setOut('Открой Mini App из Telegram, чтобы получить tg_id.');
+    const prompt = qs('#imgPrompt').value.trim();
+    if (!prompt) return;
+
+    const file = qs('#imgFile').files?.[0];
+    const image = await fileToDataUrl(file);
+
+    setOut('⌛ Отправляю задачу...');
+    const payload = {
+      tg_id,
+      prompt,
+      aspect_ratio: qs('#imgAspect').value,
+      resolution: qs('#imgRes').value,
+      deliver_to_tg: true,
+    };
+    if (image) payload.image = image;
+
+    const res = await api('/api/image/submit', payload);
+    if (!res.ok) {
+      setOut(`❌ ${esc(res.error)}<br><pre>${esc(res.detail||'')}</pre>`);
+      await refreshMe();
+      return;
+    }
+
+    const request_id = pickRequestId(res);
+    if (!request_id) {
+      setOut(`✅ Запрос отправлен, но провайдер не вернул request_id.<br><pre>${esc(JSON.stringify(res.apifree||res, null, 2))}</pre>`);
+      await refreshMe();
+      return;
+    }
+
+    setOut(`✅ Задача создана: <span class="mono">${esc(request_id)}</span><br>⌛ Жду результат...`);
+
+    // polling
+    for (let i=0; i<90; i++) {
+      await new Promise(r => setTimeout(r, 2000));
+      const rr = await apiGet(`/api/image/result/${encodeURIComponent(request_id)}`);
+      const data = rr.apifree || rr;
+      const status = (data.status || data.state || data.phase || '').toString().toLowerCase();
+      const url = data.url || data.output_url || data.result?.url || data.result?.output_url || data.result?.images?.[0] || data.images?.[0];
+
+      if (url) {
+        setOut(`✅ Готово!<div class="media"><img src="${url}" alt="result"/></div><div class="muted mono">${esc(url)}</div>`);
+        break;
+      }
+      if (status.includes('fail') || status.includes('error')) {
+        setOut(`❌ Ошибка провайдера:<br><pre>${esc(JSON.stringify(data, null, 2))}</pre>`);
+        break;
+      }
+      if (i % 5 === 0) {
+        setOut(`⌛ В процессе... (${i*2}s) <span class="mono">${esc(request_id)}</span>`);
+      }
+    }
+    await refreshMe();
+  });
+
+  // VIDEO
+  qs('#btnVid').addEventListener('click', async () => {
+    if (!tg_id) return setOut('Открой Mini App из Telegram, чтобы получить tg_id.');
+    const prompt = qs('#vidPrompt').value.trim();
+    if (!prompt) return;
+
+    const file = qs('#vidFile').files?.[0];
+    const image = await fileToDataUrl(file);
+
+    setOut('⌛ Отправляю задачу...');
+    const payload = {
+      tg_id,
+      prompt,
+      duration: parseInt(qs('#vidDur').value || '5', 10),
+      fps: parseInt(qs('#vidFps').value || '24', 10),
+      deliver_to_tg: true,
+    };
+    if (image) payload.image = image;
+
+    const res = await api('/api/video/submit', payload);
+    if (!res.ok) {
+      setOut(`❌ ${esc(res.error)}<br><pre>${esc(res.detail||'')}</pre>`);
+      await refreshMe();
+      return;
+    }
+
+    const request_id = pickRequestId(res);
+    if (!request_id) {
+      setOut(`✅ Запрос отправлен, но провайдер не вернул request_id.<br><pre>${esc(JSON.stringify(res.apifree||res, null, 2))}</pre>`);
+      await refreshMe();
+      return;
+    }
+
+    setOut(`✅ Задача создана: <span class="mono">${esc(request_id)}</span><br>⌛ Жду результат...`);
+
+    for (let i=0; i<120; i++) {
+      await new Promise(r => setTimeout(r, 2500));
+      const rr = await apiGet(`/api/video/result/${encodeURIComponent(request_id)}`);
+      const data = rr.apifree || rr;
+      const status = (data.status || data.state || data.phase || '').toString().toLowerCase();
+      const url = data.url || data.output_url || data.result?.url || data.result?.output_url || data.result?.videos?.[0] || data.videos?.[0];
+
+      if (url) {
+        setOut(`✅ Готово!<div class="media"><video src="${url}" controls playsinline></video></div><div class="muted mono">${esc(url)}</div>`);
+        break;
+      }
+      if (status.includes('fail') || status.includes('error')) {
+        setOut(`❌ Ошибка провайдера:<br><pre>${esc(JSON.stringify(data, null, 2))}</pre>`);
+        break;
+      }
+      if (i % 5 === 0) {
+        setOut(`⌛ В процессе... (${Math.round(i*2.5)}s) <span class="mono">${esc(request_id)}</span>`);
+      }
+    }
+    await refreshMe();
+  });
+
+  refreshMe();
+</script>
+</body>
+</html>
